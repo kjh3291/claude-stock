@@ -34,7 +34,13 @@ START = "2024-06-01"       # 지표 워밍업
 
 
 def keep_candidate(c):
-    """매수 후보를 남길지. 팀장 확신도가 CONV_MIN 미만이면 보류. conviction=None(팀장 부재)이면 통과(안전원칙)."""
+    """매수 후보를 남길지.
+    - 팀장이 hold(관망)라고 하면 확신도와 상관없이 보류.
+    - 팀장 확신도가 CONV_MIN 미만이면 보류.
+    - verdict·conviction이 없으면(팀장 부재/무의견) 통과(안전원칙).
+    """
+    if c.get("verdict") == "hold":
+        return False
     conv = c.get("conviction")
     return conv is None or conv >= CONV_MIN
 
@@ -104,7 +110,7 @@ def run_trainer(tname, cash, cap, breaker, screened):
     if not stopped and len(positions) < MAX_POSITIONS:
         cands = [c for c in screened if c["code"] not in positions]
         cands = analyst.apply(cands, analyst.analyze(tname, cands))   # 팀장 분석; 부재 시 규칙 폴백
-        # 팀장이 실제로 낮게 본 후보만 보류. conviction=None(팀장 부재/무의견)이면 규칙 그대로 통과(안전원칙).
+        # 팀장이 hold라 했거나 확신도를 낮게 본 후보만 보류. conviction=None(팀장 부재/무의견)이면 규칙 그대로 통과(안전원칙).
         cands = [c for c in cands if keep_candidate(c)]
         cands.sort(key=lambda c: c.get("conviction") or 0, reverse=True)
         for c in cands:
@@ -149,6 +155,10 @@ if __name__ == "__main__":
         assert keep_candidate({"code": "A", "conviction": 0.8})       # 확신 높음 → 통과
         assert keep_candidate({"code": "A", "conviction": 0.5})       # 경계값(=CONV_MIN) → 통과
         assert not keep_candidate({"code": "A", "conviction": 0.3})   # 확신 낮음 → 보류
-        print("[PASS] team 매수 후보 확신도 필터 점검 통과")
+        assert not keep_candidate({"code": "A", "verdict": "hold", "conviction": 0.5})  # hold → 확신도 무관 보류
+        assert not keep_candidate({"code": "A", "verdict": "hold", "conviction": None}) # hold + 무의견 → 보류
+        assert keep_candidate({"code": "A", "verdict": "buy", "conviction": 0.6})       # buy + 확신 충분 → 통과
+        assert not keep_candidate({"code": "A", "verdict": "buy", "conviction": 0.4})   # buy여도 확신 낮으면 보류
+        print("[PASS] team 매수 후보 hold·확신도 필터 점검 통과")
     else:
         run(int(sys.argv[1]) if len(sys.argv) > 1 else 40)

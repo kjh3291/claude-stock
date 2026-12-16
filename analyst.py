@@ -155,7 +155,7 @@ def apply(candidates: list[dict], analysis):
         if a and a.get("verdict") == "veto":
             continue
         if a:
-            c = {**c, "conviction": a.get("conviction"), "note": a.get("note")}
+            c = {**c, "verdict": a.get("verdict"), "conviction": a.get("conviction"), "note": a.get("note")}
         kept.append(c)
     return kept
 
@@ -171,6 +171,7 @@ if __name__ == "__main__":
                          "MSFT": {"verdict": "buy", "conviction": 0.8, "note": "좋음"}})
     assert [c["code"] for c in kept] == ["MSFT"]             # veto 제외
     assert kept[0]["conviction"] == 0.8                       # 주석·확신도 반영
+    assert kept[0]["verdict"] == "buy"                        # team.py가 hold를 거르도록 verdict도 전달
 
     # 정규화: 문자열 확신도·대소문자 verdict·범위 밖 값·알 수 없는 verdict
     assert _normalize_item({"code": "A", "verdict": " BUY ", "conviction": "0.7"})["conviction"] == 0.7
