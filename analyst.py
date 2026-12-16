@@ -24,6 +24,29 @@ from pathlib import Path
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 TIMEOUT = 150   # 초. 넘으면 포기하고 규칙 폴백
 
+# 팀장 응답 형식. --json-schema로 넘기면 Claude Code가 이 모양을 강제하고,
+# 결과 JSON의 'structured_output' 필드에 파싱된 객체로 담아 준다.
+VERDICTS = ("buy", "hold", "veto")
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "analysis": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string"},
+                    "verdict": {"type": "string", "enum": list(VERDICTS)},
+                    "conviction": {"type": "number", "minimum": 0, "maximum": 1},
+                    "note": {"type": "string"},
+                },
+                "required": ["code", "verdict", "conviction", "note"],
+            },
+        },
+    },
+    "required": ["analysis"],
+}
+
 
 def _persona(trainer: str) -> str:
     f = PROMPTS_DIR / f"{trainer}.md"
@@ -61,6 +84,44 @@ def _extract_json(text: str):
         return None
 
 
+def _normalize_item(it):
+    """항목 하나를 안전한 모양으로 정리. 쓸 수 없는 항목이면 None.
+
+    스키마가 형식을 강제하지만, 폴백 경로(정규식 파싱)나 예상 밖 응답에 대비해 한 번 더 확인한다.
+    - verdict: 공백·대소문자 정리 후 buy/hold/veto 중 하나여야 함. 아니면 항목을 버림.
+    - conviction: 숫자로 변환해 0~1로 자름. 변환 불가면 None(= 팀장 무의견, 규칙 통과).
+    """
+    if not isinstance(it, dict) or not it.get("code"):
+        return None
+    verdict = str(it.get("verdict", "")).strip().lower()
+    if verdict not in VERDICTS:
+        return None
+    try:
+        conv = min(1.0, max(0.0, float(it.get("conviction"))))
+    except (TypeError, ValueError):
+        conv = None
+    return {"code": str(it["code"]), "verdict": verdict, "conviction": conv,
+            "note": str(it.get("note") or "")}
+
+
+def _parse_output(stdout: str):
+    """`--output-format json` 출력에서 분석 객체를 꺼낸다. 실패하면 None.
+
+    정상: {"is_error": false, "structured_output": {"analysis": [...]}, "result": "...", ...}
+    structured_output이 없으면 result 문자열에서 JSON을 한 번 더 찾아본다(예전 방식 폴백).
+    """
+    try:
+        outer = json.loads(stdout)
+    except json.JSONDecodeError:
+        return _extract_json(stdout)
+    if not isinstance(outer, dict) or outer.get("is_error"):
+        return None
+    data = outer.get("structured_output")
+    if data is None and isinstance(outer.get("result"), str):
+        data = _extract_json(outer["result"])
+    return data
+
+
 def analyze(trainer: str, candidates: list[dict], timeout: int = TIMEOUT):
     """claude -p로 후보 분석을 요청. 성공 시 {code: {verdict,conviction,note}}, 실패 시 None(규칙 폴백)."""
     if not candidates or shutil.which("claude") is None:
@@ -68,17 +129,20 @@ def analyze(trainer: str, candidates: list[dict], timeout: int = TIMEOUT):
     env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}  # 구독 강제
     try:
         r = subprocess.run(
-            ["claude", "-p", _build_prompt(trainer, candidates)],
+            ["claude", "-p", _build_prompt(trainer, candidates),
+             "--output-format", "json",
+             "--json-schema", json.dumps(SCHEMA)],
             capture_output=True, text=True, timeout=timeout, env=env,
         )
     except (subprocess.TimeoutExpired, OSError):
         return None
     if r.returncode != 0:
         return None
-    data = _extract_json(r.stdout)
-    if not isinstance(data, dict) or "analysis" not in data:
+    data = _parse_output(r.stdout)
+    if not isinstance(data, dict) or not isinstance(data.get("analysis"), list):
         return None
-    return {it["code"]: it for it in data["analysis"] if isinstance(it, dict) and "code" in it}
+    items = [_normalize_item(it) for it in data["analysis"]]
+    return {it["code"]: it for it in items if it}
 
 
 def apply(candidates: list[dict], analysis):
@@ -91,7 +155,7 @@ def apply(candidates: list[dict], analysis):
         if a and a.get("verdict") == "veto":
             continue
         if a:
-            c = {**c, "conviction": a.get("conviction"), "note": a.get("note")}
+            c = {**c, "verdict": a.get("verdict"), "conviction": a.get("conviction"), "note": a.get("note")}
         kept.append(c)
     return kept
 
@@ -107,4 +171,22 @@ if __name__ == "__main__":
                          "MSFT": {"verdict": "buy", "conviction": 0.8, "note": "좋음"}})
     assert [c["code"] for c in kept] == ["MSFT"]             # veto 제외
     assert kept[0]["conviction"] == 0.8                       # 주석·확신도 반영
-    print("[PASS] analyst JSON파싱·veto·폴백 점검 통과")
+    assert kept[0]["verdict"] == "buy"                        # team.py가 hold를 거르도록 verdict도 전달
+
+    # 정규화: 문자열 확신도·대소문자 verdict·범위 밖 값·알 수 없는 verdict
+    assert _normalize_item({"code": "A", "verdict": " BUY ", "conviction": "0.7"})["conviction"] == 0.7
+    assert _normalize_item({"code": "A", "verdict": "Veto", "conviction": 1})["verdict"] == "veto"
+    assert _normalize_item({"code": "A", "verdict": "buy", "conviction": 3})["conviction"] == 1.0
+    assert _normalize_item({"code": "A", "verdict": "buy", "conviction": "높음"})["conviction"] is None
+    assert _normalize_item({"code": "A", "verdict": "strong buy"}) is None
+    assert _normalize_item({"verdict": "buy"}) is None
+
+    # --output-format json 출력 파싱 (실제 호출에서 확인한 모양)
+    ok = json.dumps({"is_error": False, "result": "...",
+                     "structured_output": {"analysis": [{"code": "AAPL", "verdict": "buy",
+                                                         "conviction": 0.6, "note": "n"}]}})
+    assert _parse_output(ok)["analysis"][0]["code"] == "AAPL"
+    old = json.dumps({"is_error": False, "result": '설명 {"analysis": []} 끝'})
+    assert _parse_output(old) == {"analysis": []}               # structured_output 없을 때 폴백
+    assert _parse_output(json.dumps({"is_error": True})) is None  # 오류 응답 → 규칙 폴백
+    print("[PASS] analyst JSON파싱·스키마출력·정규화·veto·폴백 점검 통과")

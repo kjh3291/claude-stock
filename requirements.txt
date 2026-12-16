@@ -1,0 +1,5 @@
+# 이 폴더에서: pip install -r requirements.txt
+finance-datareader   # 주가 데이터
+ta                   # 기술 지표(이동평균·RSI)
+streamlit>=1.50       # 주문 관제 화면(app.py). width="stretch" 사용
+tossinvest-core==0.1.0   # 토스 Open API SDK (비공식 오픈소스, 버전 고정 — 토스-연결-가이드.md 2장)
