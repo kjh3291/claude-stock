@@ -257,9 +257,9 @@ with tab_prop:
             st.caption(f"주문 금액 약 {to_krw(qty * price, p['code'], TRADE_CONFIG['환율_가정']):,.0f}원")
             ok = live_confirm(f"c{p['id']}")
             b1, b2 = st.columns([2, 1])
-            if b1.button("승인", key=f"a{p['id']}", disabled=not ok, type="primary", use_container_width=True):
+            if b1.button("승인", key=f"a{p['id']}", disabled=not ok, type="primary", width="stretch"):
                 st.toast(proposals.execute(p["id"], broker, mode, qty=int(qty), price=price)); st.rerun()
-            if b2.button("거절", key=f"r{p['id']}", use_container_width=True):
+            if b2.button("거절", key=f"r{p['id']}", width="stretch"):
                 proposals.reject(p["id"]); st.rerun()
 
     # 체결 대기 (실거래)
@@ -318,7 +318,7 @@ with tab_log:
     led = guard.read_ledger(mode)
     st.markdown(f'<div class="section">주문 시도 {len(led)}건</div>', unsafe_allow_html=True)
     st.caption("성공·실패·체결 확인을 모두 기록해요. 막힌 주문은 이유가 함께 남아요.")
-    st.dataframe(list(reversed(led)), use_container_width=True, hide_index=True)
+    st.dataframe(list(reversed(led)), width="stretch", hide_index=True)
 
 # ---------------- 직접 주문 ----------------
 with tab_manual:
