@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from broker.base import Broker, OrderResult, Position, currency_of
+from broker.base import Broker, OrderResult, OrderStatus, Position, TOSS_STATE, currency_of
 
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 
@@ -115,10 +115,32 @@ class TossLiveBroker(Broker):
             return OrderResult(False, f"토스 거부: {e}")
         # 접수 ≠ 체결. 체결 여부는 주문 내역(get_orders)에서 따로 확인해야 한다.
         return OrderResult(True, f"토스 주문 접수 {side} {code} x{qty} @ {limit_price}",
-                           order_id=r.get("orderId"), raw=dict(r))
+                           order_id=r.get("orderId"), status="submitted", raw=dict(r))
+
+    def order_status(self, order_id):
+        """GET /api/v1/orders/{orderId} 로 체결 상태를 읽는다."""
+        return parse_toss_order(self.client.order.get_order_detail(order_id))
 
     def open_orders(self):
         return self.client.order.get_orders(status="OPEN").get("orders", [])
+
+
+def _num(v):
+    try:
+        return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_toss_order(o: dict) -> OrderStatus:
+    """토스 주문 상세(dict)를 우리 OrderStatus로 바꾼다. 모르는 상태값은 '아직 열린 주문'으로 본다(안전)."""
+    raw = str(o.get("status", ""))
+    ex = o.get("execution") or {}
+    return OrderStatus(state=TOSS_STATE.get(raw, "submitted"),
+                       filled_qty=int(_num(ex.get("filledQuantity")) or 0),
+                       avg_price=_num(ex.get("averageFilledPrice")),
+                       commission=_num(ex.get("commission")), tax=_num(ex.get("tax")),
+                       broker_status=raw)
 
 
 def _fmt(code, price):

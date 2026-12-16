@@ -61,8 +61,10 @@ def set_stop(on: bool):
         STOP_FILE.unlink()
 
 
-def check(mode, broker, code, side, qty, price, cfg=TRADE_CONFIG, ledger=None, today=None):
-    """통과하면 원화 환산 금액을 돌려주고, 막히면 GuardError를 낸다."""
+def check(mode, broker, code, side, qty, price, cfg=TRADE_CONFIG, ledger=None, today=None,
+          open_orders=()):
+    """통과하면 원화 환산 금액을 돌려주고, 막히면 GuardError를 낸다.
+    open_orders: 접수됐지만 아직 다 체결되지 않은 주문(제안) 목록. 한도 계산에 미리 포함한다."""
     lim, fx = cfg["한도"], cfg["환율_가정"]
     today = today or datetime.now().date().isoformat()
     ledger = read_ledger(mode) if ledger is None else ledger
@@ -91,10 +93,17 @@ def check(mode, broker, code, side, qty, price, cfg=TRADE_CONFIG, ledger=None, t
             raise GuardError(f"하루 매수 한도 초과: {bought + amount:,.0f}원 > {lim['하루_최대매수액']:,}원")
 
     held = {p.code: p for p in broker.positions()}
+    # 체결 대기 중인 나머지 수량 = 주문 수량 - 이미 체결된 수량 (체결분은 이미 보유에 반영돼 있음)
+    remain = lambda o: max(0, int(o["qty"]) - int(o.get("filled_qty") or 0))
     if broker.is_real and side == "BUY":
         invested = sum(to_krw(p.qty * (p.last_price or p.avg_price), p.code, fx) for p in held.values())
-        if invested + amount > lim["실거래_총투입상한"]:
-            raise GuardError(f"실거래 총투입 상한 초과: {invested + amount:,.0f}원 > {lim['실거래_총투입상한']:,}원")
-    if side == "SELL" and (code not in held or held[code].qty < qty):
-        raise GuardError(f"보유 수량보다 많이 팔 수 없어요: {code} 보유 {held[code].qty if code in held else 0}주")
+        waiting = sum(to_krw(remain(o) * o["price"], o["code"], fx) for o in open_orders if o["side"] == "BUY")
+        if invested + waiting + amount > lim["실거래_총투입상한"]:
+            raise GuardError(f"실거래 총투입 상한 초과: 보유 {invested:,.0f} + 체결대기 {waiting:,.0f} + "
+                             f"이번 {amount:,.0f}원 > {lim['실거래_총투입상한']:,}원")
+    if side == "SELL":
+        have = held[code].qty if code in held else 0
+        selling = sum(remain(o) for o in open_orders if o["side"] == "SELL" and o["code"] == code)
+        if have - selling < qty:
+            raise GuardError(f"보유 수량보다 많이 팔 수 없어요: {code} 보유 {have}주, 매도 대기 {selling}주")
     return amount

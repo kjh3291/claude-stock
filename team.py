@@ -58,6 +58,13 @@ def _settle_proposals():
     """모의 모드면 오늘 제안을 자동 체결. 실거래 모드면 아무것도 안 함(화면에서 사람이 승인)."""
     from trade_config import TRADE_CONFIG
     mode = TRADE_CONFIG["모드"]
+    if mode == "toss_live":
+        try:   # 어제까지 낸 실거래 주문의 체결 여부부터 확인
+            from broker import get_broker
+            for line in proposals.sync(get_broker(mode), mode):
+                print("  체결확인 " + line)
+        except Exception as e:
+            print(f"  [경고] 체결 확인 실패: {e}")
     if mode == "toss_live" or not TRADE_CONFIG["모의_자동실행"]:
         n = sum(p["status"] == "pending" for p in proposals.load())
         print(f"⑤ 주문 제안 {n}건 대기 — python -m streamlit run app.py 에서 승인/거절")

@@ -9,7 +9,8 @@ import tempfile
 from pathlib import Path
 
 from broker import guard, proposals
-from broker.base import round_price, krx_tick, Broker
+from broker.base import round_price, krx_tick, Broker, OrderResult, Position
+from broker.toss import parse_toss_order
 from broker.paper import PaperBroker
 from trade_config import TRADE_CONFIG, LIVE_UNLOCK_ENV, LIVE_UNLOCK_VALUE
 
@@ -92,10 +93,62 @@ def main():
     done = proposals.auto_run(b, "paper")
     assert len(done) == 1 and "모의 체결" in done[0][1]
 
+    # ---- 체결 확인 (가짜 실거래 브로커, 상태가 순서대로 바뀜) ----
+    assert parse_toss_order({"status": "PARTIAL_FILLED",
+                             "execution": {"filledQuantity": "1", "averageFilledPrice": "100.5"}}).filled_qty == 1
+    assert parse_toss_order({"status": "이상한값", "execution": None}).state == "submitted"   # 모르면 열린 주문으로
+
+    class SeqLive(Broker):
+        name, is_real = "toss_live", True
+        def __init__(self): self.seq = []; self.n = 0
+        def positions(self): return [Position("AAPL", 3, 50.0, "USD", 50.0)]
+        def place_order(self, code, side, qty, limit_price, client_order_id):
+            self.n += 1
+            return OrderResult(True, "접수", order_id=f"o{self.n}", status="submitted")
+        def order_status(self, oid):
+            return parse_toss_order(self.seq.pop(0))
+
+    os.environ[LIVE_UNLOCK_ENV] = LIVE_UNLOCK_VALUE
+    sl = SeqLive()
+    q = proposals.propose("마라토너", "MSFT", "BUY", 2, 50.0)
+    assert "접수" in proposals.execute(q["id"], sl, "toss_live")
+    assert [x["id"] for x in proposals.open_orders("toss_live")] == [q["id"]]
+
+    # 체결 대기 매수 2주(15만원)도 총투입에 포함: 보유 22.5만 + 대기 15만 + 이번 15만 = 52.5만 > 50만
+    try:
+        guard.check("toss_live", sl, "MSFT", "BUY", 2, 50.0, ledger=[], open_orders=proposals.open_orders("toss_live"))
+        assert False
+    except guard.GuardError as e:
+        assert "체결대기" in str(e)
+
+    sl.seq = [{"status": "PENDING", "execution": {"filledQuantity": "0"}}]
+    assert proposals.sync(sl, "toss_live") == []                        # 변화 없음
+    sl.seq = [{"status": "PARTIAL_FILLED", "execution": {"filledQuantity": "1", "averageFilledPrice": "49.9"}}]
+    assert "partial 1/2" in proposals.sync(sl, "toss_live")[0]
+    sl.seq = [{"status": "FILLED", "execution": {"filledQuantity": "2", "averageFilledPrice": "49.95",
+                                                 "commission": "0.01"}}]
+    assert "filled 2/2" in proposals.sync(sl, "toss_live")[0]
+    assert proposals.open_orders("toss_live") == []                    # 끝난 주문은 더 이상 조회 안 함
+    done_q = next(x for x in proposals.load() if x["id"] == q["id"])
+    assert done_q["avg_fill_price"] == 49.95 and done_q["status"] == "filled"
+
+    # 매도 대기 수량 반영: 보유 3주, 매도 2주 접수 → 추가로 2주 매도 불가
+    s1 = proposals.propose("스프린터", "AAPL", "SELL", 2, 50.0)
+    proposals.execute(s1["id"], sl, "toss_live")
+    try:
+        guard.check("toss_live", sl, "AAPL", "SELL", 2, 50.0, ledger=[], open_orders=proposals.open_orders("toss_live"))
+        assert False
+    except guard.GuardError as e:
+        assert "매도 대기 2주" in str(e)
+    sl.seq = [{"status": "CANCELED", "execution": {"filledQuantity": "0"}}]
+    assert "canceled" in proposals.sync(sl, "toss_live")[0]
+    os.environ.pop(LIVE_UNLOCK_ENV)
+    assert any(r.get("event") == "체결확인" for r in guard.read_ledger("toss_live"))
+
     # 장부 기록: 성공·실패 모두 남음
     rows = guard.read_ledger("paper")
     assert any(r["ok"] for r in rows) and any(not r["ok"] for r in rows)
-    print("[PASS] broker 호가·수량·관문·비상정지·실거래잠금·자동실행·장부 점검 통과")
+    print("[PASS] broker 호가·수량·관문·비상정지·실거래잠금·자동실행·체결확인·장부 점검 통과")
 
 
 if __name__ == "__main__":
