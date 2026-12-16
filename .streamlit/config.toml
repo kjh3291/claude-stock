@@ -8,3 +8,7 @@ textColor = "#191F28"
 
 [browser]
 gatherUsageStats = false
+
+[server]
+# 처음 실행할 때 터미널에서 이메일을 묻지 않게 (더블클릭 실행이 멈춘 것처럼 보이는 것 방지)
+showEmailPrompt = false

@@ -11,6 +11,7 @@ app.py - 주문 관제 화면 (Streamlit). 오늘 루프 실행 · 제안 승인
 from __future__ import annotations
 
 import html
+import os
 import subprocess
 import sys
 from datetime import date
@@ -160,8 +161,11 @@ if guard.stopped():
 if run_loop:
     with st.status("오늘 루프 실행 중… (스크리너 → 팀장 분석 → 판단 → 제안)", expanded=True) as box:
         out = st.empty(); lines = []
-        proc = subprocess.Popen([sys.executable, "-u", str(HERE / "team.py"), str(n_scan)], cwd=HERE,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+        # Windows는 기본 출력 인코딩이 cp949라 한글·이모지 출력에서 멈출 수 있다 → 자식 프로세스를 UTF-8로 고정
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+        proc = subprocess.Popen([sys.executable, "-u", str(HERE / "team.py"), str(n_scan)], cwd=HERE, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                encoding="utf-8", errors="replace")
         for line in proc.stdout:
             lines.append(line.rstrip()); out.code("\n".join(lines[-40:]), language=None)
         ok = proc.wait() == 0
